@@ -1,7 +1,6 @@
 package com.tcs.plts.entity;
 
 import jakarta.persistence.*;
-
 import java.time.LocalDateTime;
 
 @Entity
@@ -23,6 +22,10 @@ public class ProductionOrder extends BaseEntity {
     private Factory factory;
 
     @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "production_line_id")
+    private ProductionLine productionLine;
+
+    @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "machine_id")
     private Machine machine;
 
@@ -37,13 +40,13 @@ public class ProductionOrder extends BaseEntity {
     private String rawMaterialsAllocated;
 
     @Enumerated(EnumType.STRING)
-    private OrderStatus status = OrderStatus.PLANNED;
+    private OrderStatus status = OrderStatus.CREATED;
 
     private LocalDateTime startedAt;
     private LocalDateTime completedAt;
 
     public enum OrderStatus {
-        PLANNED, IN_PROGRESS, PAUSED, COMPLETED, READY_FOR_QA
+        CREATED, SCHEDULED, MATERIALS_ALLOCATED, PRODUCTION_STARTED, PRODUCTION_COMPLETED, READY_FOR_QA, QA_PASSED, READY_FOR_DISPATCH, DISPATCHED, PLANNED, IN_PROGRESS, PAUSED, COMPLETED
     }
 
     public ProductionOrder() {}
@@ -62,6 +65,9 @@ public class ProductionOrder extends BaseEntity {
 
     public Factory getFactory() { return factory; }
     public void setFactory(Factory factory) { this.factory = factory; }
+
+    public ProductionLine getProductionLine() { return productionLine; }
+    public void setProductionLine(ProductionLine productionLine) { this.productionLine = productionLine; }
 
     public Machine getMachine() { return machine; }
     public void setMachine(Machine machine) { this.machine = machine; }
@@ -93,6 +99,7 @@ public class ProductionOrder extends BaseEntity {
         public ProductionOrderBuilder targetQuantity(Integer qty) { order.setTargetQuantity(qty); return this; }
         public ProductionOrderBuilder completedQuantity(Integer qty) { order.setCompletedQuantity(qty); return this; }
         public ProductionOrderBuilder factory(Factory factory) { order.setFactory(factory); return this; }
+        public ProductionOrderBuilder productionLine(ProductionLine line) { order.setProductionLine(line); return this; }
         public ProductionOrderBuilder machine(Machine machine) { order.setMachine(machine); return this; }
         public ProductionOrderBuilder operator(Operator operator) { order.setOperator(operator); return this; }
         public ProductionOrderBuilder organization(Organization org) { order.setOrganization(org); return this; }

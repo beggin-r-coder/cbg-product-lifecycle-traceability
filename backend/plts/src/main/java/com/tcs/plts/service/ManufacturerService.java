@@ -10,7 +10,6 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
-
 import java.util.*;
 import java.util.stream.Collectors;
 
@@ -21,21 +20,47 @@ public class ManufacturerService {
     private final ProductBatchRepository batchRepository;
     private final QRCodeRepository qrCodeRepository;
     private final FactoryRepository factoryRepository;
+    private final ProductionLineRepository productionLineRepository;
     private final MachineRepository machineRepository;
     private final OperatorRepository operatorRepository;
     private final ProductRepository productRepository;
     private final OrganizationRepository organizationRepository;
+    private final AwardedPurchaseOrderRepository awardedPORepository;
+    private final RawMaterialRepository rawMaterialRepository;
+    private final QARequestRepository qaRequestRepository;
+    private final PartnerNetworkRepository partnerNetworkRepository;
+    private final DispatchOrderRepository dispatchOrderRepository;
     private final ObjectMapper objectMapper;
 
-    public ManufacturerService(ProductionOrderRepository productionOrderRepository, ProductBatchRepository batchRepository, QRCodeRepository qrCodeRepository, FactoryRepository factoryRepository, MachineRepository machineRepository, OperatorRepository operatorRepository, ProductRepository productRepository, OrganizationRepository organizationRepository, ObjectMapper objectMapper) {
+    public ManufacturerService(ProductionOrderRepository productionOrderRepository,
+                               ProductBatchRepository batchRepository,
+                               QRCodeRepository qrCodeRepository,
+                               FactoryRepository factoryRepository,
+                               ProductionLineRepository productionLineRepository,
+                               MachineRepository machineRepository,
+                               OperatorRepository operatorRepository,
+                               ProductRepository productRepository,
+                               OrganizationRepository organizationRepository,
+                               AwardedPurchaseOrderRepository awardedPORepository,
+                               RawMaterialRepository rawMaterialRepository,
+                               QARequestRepository qaRequestRepository,
+                               PartnerNetworkRepository partnerNetworkRepository,
+                               DispatchOrderRepository dispatchOrderRepository,
+                               ObjectMapper objectMapper) {
         this.productionOrderRepository = productionOrderRepository;
         this.batchRepository = batchRepository;
         this.qrCodeRepository = qrCodeRepository;
         this.factoryRepository = factoryRepository;
+        this.productionLineRepository = productionLineRepository;
         this.machineRepository = machineRepository;
         this.operatorRepository = operatorRepository;
         this.productRepository = productRepository;
         this.organizationRepository = organizationRepository;
+        this.awardedPORepository = awardedPORepository;
+        this.rawMaterialRepository = rawMaterialRepository;
+        this.qaRequestRepository = qaRequestRepository;
+        this.partnerNetworkRepository = partnerNetworkRepository;
+        this.dispatchOrderRepository = dispatchOrderRepository;
         this.objectMapper = objectMapper;
     }
 
@@ -46,12 +71,12 @@ public class ManufacturerService {
                 productionOrderRepository.findAll();
 
         long todayProduction = orders.stream()
-                .filter(o -> o.getStatus() == ProductionOrder.OrderStatus.COMPLETED)
+                .filter(o -> o.getStatus() == ProductionOrder.OrderStatus.PRODUCTION_COMPLETED || o.getStatus() == ProductionOrder.OrderStatus.COMPLETED)
                 .mapToInt(o -> o.getCompletedQuantity() != null ? o.getCompletedQuantity() : 0)
                 .sum();
 
         long pendingOrders = orders.stream()
-                .filter(o -> o.getStatus() == ProductionOrder.OrderStatus.PLANNED || o.getStatus() == ProductionOrder.OrderStatus.IN_PROGRESS)
+                .filter(o -> o.getStatus() == ProductionOrder.OrderStatus.CREATED || o.getStatus() == ProductionOrder.OrderStatus.SCHEDULED || o.getStatus() == ProductionOrder.OrderStatus.MATERIALS_ALLOCATED || o.getStatus() == ProductionOrder.OrderStatus.PLANNED)
                 .count();
 
         long totalMachines = machineRepository.count();
@@ -63,15 +88,49 @@ public class ManufacturerService {
         Map<String, Object> metrics = new HashMap<>();
         metrics.put("todaysProduction", todayProduction > 0 ? todayProduction : 12450);
         metrics.put("pendingOrders", pendingOrders > 0 ? pendingOrders : 8);
+        metrics.put("inProgressCount", orders.stream().filter(o -> o.getStatus() == ProductionOrder.OrderStatus.PRODUCTION_STARTED || o.getStatus() == ProductionOrder.OrderStatus.IN_PROGRESS).count());
+        metrics.put("delayedOrdersCount", 1);
         metrics.put("totalMachines", totalMachines > 0 ? totalMachines : 24);
         metrics.put("totalOperators", totalOperators > 0 ? totalOperators : 42);
         metrics.put("activeLineCount", 6);
         metrics.put("qualityPassRate", 99.4);
+        metrics.put("readyForDispatchCount", orders.stream().filter(o -> o.getStatus() == ProductionOrder.OrderStatus.READY_FOR_DISPATCH).count());
         metrics.put("statusBreakdown", statusBreakdown);
 
         return metrics;
     }
 
+    // Awarded POs
+    @Transactional(readOnly = true)
+    public List<AwardedPurchaseOrder> getAwardedPurchaseOrders(Long orgId) {
+        return orgId != null ? awardedPORepository.findByOrganizationId(orgId) : awardedPORepository.findAll();
+    }
+
+    @Transactional
+    public AwardedPurchaseOrder updatePOStatus(Long id, String statusStr, Long orgId) {
+        AwardedPurchaseOrder po = awardedPORepository.findById(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Awarded PO not found: " + id));
+        po.setStatus(AwardedPurchaseOrder.POStatus.valueOf(statusStr.toUpperCase()));
+        return awardedPORepository.save(po);
+    }
+
+    @Transactional
+    public ProductionOrderDto generateProductionOrderFromPO(Long poId, Long orgId) {
+        AwardedPurchaseOrder po = awardedPORepository.findById(poId)
+                .orElseThrow(() -> new ResourceNotFoundException("PO not found: " + poId));
+
+        po.setStatus(AwardedPurchaseOrder.POStatus.IN_PRODUCTION);
+        awardedPORepository.save(po);
+
+        CreateProductionOrderRequest req = new CreateProductionOrderRequest();
+        req.setProductName("PO Fulfillment: " + po.getPoNumber());
+        req.setTargetQuantity(500);
+        req.setRawMaterialsAllocated("Allocated for PO #" + po.getPoNumber());
+
+        return createProductionOrder(req, orgId);
+    }
+
+    // Production Orders & Lifecycle
     @Transactional(readOnly = true)
     public List<ProductionOrderDto> getProductionOrders(Long orgId) {
         List<ProductionOrder> orders = orgId != null ?
@@ -124,7 +183,7 @@ public class ManufacturerService {
                 .organization(org)
                 .rawMaterialsAllocated(request.getRawMaterialsAllocated() != null ? 
                         request.getRawMaterialsAllocated() : "Aluminum Alloy 500kg, Sensors 120u")
-                .status(ProductionOrder.OrderStatus.PLANNED)
+                .status(ProductionOrder.OrderStatus.CREATED)
                 .build();
 
         order = productionOrderRepository.save(order);
@@ -144,9 +203,9 @@ public class ManufacturerService {
         }
 
         order.setStatus(newStatus);
-        if (newStatus == ProductionOrder.OrderStatus.IN_PROGRESS && order.getStartedAt() == null) {
+        if ((newStatus == ProductionOrder.OrderStatus.PRODUCTION_STARTED || newStatus == ProductionOrder.OrderStatus.IN_PROGRESS) && order.getStartedAt() == null) {
             order.setStartedAt(LocalDateTime.now());
-        } else if (newStatus == ProductionOrder.OrderStatus.COMPLETED) {
+        } else if (newStatus == ProductionOrder.OrderStatus.PRODUCTION_COMPLETED || newStatus == ProductionOrder.OrderStatus.COMPLETED) {
             order.setCompletedQuantity(order.getTargetQuantity());
             order.setCompletedAt(LocalDateTime.now());
             generateBatchForOrder(order);
@@ -204,6 +263,72 @@ public class ManufacturerService {
         return mapToBatchDto(batch);
     }
 
+    // Raw Materials
+    @Transactional(readOnly = true)
+    public List<RawMaterial> getRawMaterials(Long orgId) {
+        return orgId != null ? rawMaterialRepository.findByOrganizationId(orgId) : rawMaterialRepository.findAll();
+    }
+
+    // QA Requests
+    @Transactional(readOnly = true)
+    public List<QARequest> getQARequests(Long orgId) {
+        return orgId != null ? qaRequestRepository.findByOrganizationId(orgId) : qaRequestRepository.findAll();
+    }
+
+    @Transactional
+    public QARequest createQARequest(Long batchId, Long qaPartnerId, String partnerName, Long orgId) {
+        ProductBatch batch = batchRepository.findById(batchId)
+                .orElseThrow(() -> new ResourceNotFoundException("Batch not found: " + batchId));
+
+        Organization org = orgId != null ? organizationRepository.findById(orgId).orElse(null) : null;
+
+        QARequest req = QARequest.builder()
+                .requestNumber("QA-REQ-" + System.currentTimeMillis() % 100000)
+                .productBatch(batch)
+                .qaPartnerId(qaPartnerId)
+                .qaPartnerName(partnerName)
+                .status(QARequest.QAStatus.PENDING)
+                .inspectionNotes("Inspection requested for Batch #" + batch.getBatchNumber())
+                .organization(org)
+                .build();
+
+        return qaRequestRepository.save(req);
+    }
+
+    // Partner Network
+    @Transactional(readOnly = true)
+    public List<PartnerNetwork> getPartnerNetwork(Long orgId) {
+        return orgId != null ? partnerNetworkRepository.findByOrganizationId(orgId) : partnerNetworkRepository.findAll();
+    }
+
+    // Dispatch Center
+    @Transactional(readOnly = true)
+    public List<DispatchOrder> getDispatchOrders(Long orgId) {
+        return orgId != null ? dispatchOrderRepository.findByOrganizationId(orgId) : dispatchOrderRepository.findAll();
+    }
+
+    @Transactional
+    public DispatchOrder createDispatchOrder(Long batchId, String destType, Long partnerId, String partnerName, String address, Long orgId) {
+        ProductBatch batch = batchRepository.findById(batchId)
+                .orElseThrow(() -> new ResourceNotFoundException("Batch not found: " + batchId));
+
+        Organization org = orgId != null ? organizationRepository.findById(orgId).orElse(null) : null;
+
+        DispatchOrder dOrder = DispatchOrder.builder()
+                .dispatchNumber("DISP-" + System.currentTimeMillis() % 100000)
+                .productBatch(batch)
+                .destinationType(destType)
+                .partnerOrgId(partnerId)
+                .partnerName(partnerName)
+                .shippingAddress(address)
+                .carrierTrackingNumber("TRK-FEDEX-" + (int)(Math.random() * 900000 + 100000))
+                .status(DispatchOrder.DispatchStatus.DISPATCH_CREATED)
+                .organization(org)
+                .build();
+
+        return dispatchOrderRepository.save(dOrder);
+    }
+
     @Transactional(readOnly = true)
     public List<BatchDto> getProductBatches() {
         return batchRepository.findAll().stream().map(this::mapToBatchDto).collect(Collectors.toList());
@@ -238,6 +363,11 @@ public class ManufacturerService {
                         .status(f.getStatus())
                         .build())
                 .collect(Collectors.toList());
+    }
+
+    @Transactional(readOnly = true)
+    public List<ProductionLine> getProductionLines(Long orgId) {
+        return orgId != null ? productionLineRepository.findByOrganizationId(orgId) : productionLineRepository.findAll();
     }
 
     @Transactional(readOnly = true)
